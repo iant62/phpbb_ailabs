@@ -34,6 +34,19 @@ config (example)
     "max_quote_length": 10
 }
 
+gpt-6-luna config (example)
+
+{
+    "api_key": "<API_KEY>",
+    "url_chat": "https://api.openai.com/v1/chat/completions",
+    "model": "gpt-6-luna",
+    "max_tokens": 32768,
+    "reasoning_effort": "medium",
+    "max_quote_length": 10,
+    "prefix": "",
+    "prefix_tokens": 0
+}
+
 template
 
 {info}[quote={poster_name} post_id={post_id} user_id={poster_id}]{request}[/quote]{response}
@@ -113,11 +126,41 @@ class chatgpt extends AIController
 
         $request_text = trim($this->job['request']);
 
-        // Extract settings provided by user
-        $configuration = ['temperature' => (float) $this->cfg->temperature];
+        $this->settings_override = '';
+        $configuration = [];
+        $reasoning_effort = $this->cfg_has_value('reasoning_effort')
+            ? strtolower(trim((string) $this->cfg->reasoning_effort))
+            : null;
 
-        if ($this->extract_numeric_settings($request_text, ['temperature' => 'temperature'], $configuration, $this->settings_override))
-            $this->log['settings_override'] = $this->settings_override;        
+        // Optional --reasoning_effort override for GPT-6 / configured reasoning models
+        if ($reasoning_effort !== null || $this->is_gpt6_model()) {
+            $effort_settings = [];
+            $effort_info = '';
+            if ($this->extract_settings($request_text, ['reasoning_effort' => 'reasoning_effort'], $effort_settings, $effort_info)) {
+                if (!empty($effort_settings['reasoning_effort'])) {
+                    $reasoning_effort = strtolower(trim((string) $effort_settings['reasoning_effort']));
+                    $this->append_settings_override($effort_info);
+                }
+            }
+        }
+
+        $supports_sampling = $this->sampling_params_supported($reasoning_effort);
+
+        // Extract settings provided by user
+        if ($supports_sampling) {
+            if ($this->cfg_has_value('temperature')) {
+                $configuration['temperature'] = (float) $this->cfg->temperature;
+            }
+
+            $temperature_info = '';
+            if ($this->extract_numeric_settings($request_text, ['temperature' => 'temperature'], $configuration, $temperature_info)) {
+                $this->append_settings_override($temperature_info);
+            }
+        }
+
+        if (!empty($this->settings_override)) {
+            $this->log['settings_override'] = $this->settings_override;
+        }
 
         $content[] =  ['role' => 'user', 'content' => $request_text];
 
@@ -130,10 +173,23 @@ class chatgpt extends AIController
         $request_json = [
             'model'             => $this->cfg->model,
             'messages'          => $content,
-            'temperature'       => (float) $configuration["temperature"],
-            'frequency_penalty' => (float) $this->cfg->frequency_penalty,
-            'presence_penalty'  => (float)$this->cfg->presence_penalty,
         ];
+
+        if ($supports_sampling) {
+            if (isset($configuration['temperature'])) {
+                $request_json['temperature'] = (float) $configuration['temperature'];
+            }
+            if ($this->cfg_has_value('frequency_penalty')) {
+                $request_json['frequency_penalty'] = (float) $this->cfg->frequency_penalty;
+            }
+            if ($this->cfg_has_value('presence_penalty')) {
+                $request_json['presence_penalty'] = (float) $this->cfg->presence_penalty;
+            }
+        }
+
+        if ($reasoning_effort !== null && $reasoning_effort !== '') {
+            $request_json['reasoning_effort'] = $reasoning_effort;
+        }
 
         $this->log['request.json'] = $request_json;
         $this->log_flush();
@@ -243,5 +299,68 @@ class chatgpt extends AIController
         $this->post_update($this->job);
 
         return new JsonResponse($this->log);
+    }
+
+    protected function cfg_has_value($name)
+    {
+        if (!is_object($this->cfg) || !property_exists($this->cfg, $name)) {
+            return false;
+        }
+
+        $value = $this->cfg->$name;
+
+        if ($value === null) {
+            return false;
+        }
+
+        if (is_string($value) && trim($value) === '') {
+            return false;
+        }
+
+        return true;
+    }
+
+    protected function model_name()
+    {
+        return $this->cfg_has_value('model') ? strtolower((string) $this->cfg->model) : '';
+    }
+
+    protected function is_gpt6_model()
+    {
+        return strpos($this->model_name(), 'gpt-6') !== false;
+    }
+
+    protected function is_gpt6_luna()
+    {
+        return strpos($this->model_name(), 'gpt-6-luna') !== false;
+    }
+
+    /**
+     * GPT-6 Luna rejects temperature, frequency_penalty and presence_penalty.
+     * Other GPT-6 models reject those sampling fields unless reasoning_effort is none
+     * (GPT-6 defaults to medium when reasoning_effort is omitted).
+     */
+    protected function sampling_params_supported($reasoning_effort)
+    {
+        if ($this->is_gpt6_luna()) {
+            return false;
+        }
+
+        if ($this->is_gpt6_model()) {
+            $effort = ($reasoning_effort === null || $reasoning_effort === '') ? 'medium' : $reasoning_effort;
+            return $effort === 'none';
+        }
+
+        return true;
+    }
+
+    protected function append_settings_override($info)
+    {
+        $info = trim((string) $info);
+        if ($info === '') {
+            return;
+        }
+
+        $this->settings_override = trim($this->settings_override . ' ' . $info);
     }
 }

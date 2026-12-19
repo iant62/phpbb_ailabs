@@ -326,6 +326,24 @@ WHERE post_text LIKE "%https://cdn.discordapp.com/attachments/%"
 * Fine-tuning can be done by adjusting following OpenAI API chat parameters https://platform.openai.com/docs/api-reference/chat
   - `model`, default `gpt-5`, full list of models available at https://platform.openai.com/docs/models
   - `temperature`, `top_p`, `frequency_penalty` and `presence_penalty` - see https://platform.openai.com/docs/api-reference/chat/create
+  - `reasoning_effort`, optional, supported values include `none`, `low`, `medium`, `high`, `xhigh` and `max`. Users can override it in a post with `--reasoning_effort medium`.
+
+* GPT-6 models such as `gpt-6-luna` use `POST https://api.openai.com/v1/chat/completions`. `gpt-6-luna` defaults to `reasoning_effort` `medium` and returns HTTP 400 if `temperature`, `frequency_penalty` or `presence_penalty` are sent. Other GPT-6 models reject `temperature` unless `reasoning_effort` is `none`. AI Labs omits those unsupported fields automatically, including when an older ChatGPT JSON config still contains them. Omit the unused sampling fields in new GPT-6 configs.
+
+  Ready-to-paste ACP Configuration JSON for `gpt-6-luna`:
+  ```json
+  {
+    "url_chat": "https://api.openai.com/v1/chat/completions",
+    "api_key": "<API_KEY>",
+    "model": "gpt-6-luna",
+    "max_tokens": 32768,
+    "reasoning_effort": "medium",
+    "max_quote_length": 10,
+    "prefix": "",
+    "prefix_tokens": 0
+  }
+  ```
+  Replace `<API_KEY>` with your OpenAI key. Keep the default ChatGPT template, including `{settings}`. `{settings}` stays empty unless a post overrides a supported parameter such as `--reasoning_effort`.
 
 * Additional setting used by ChatGPT AI 
   - `max_tokens`, default 4096, define size reserved for AI reply when quoted.  
@@ -333,6 +351,7 @@ WHERE post_text LIKE "%https://cdn.discordapp.com/attachments/%"
     👉 You can hint ChatGPT to format its responses using phpBB bbcodes markup by specifying `"prefix": "Use phpBB bbcode formatting when answering, unless explicitly specified otherwise."` and `"prefix_tokens": 21`.    
   - `prefix_tokens`, default 0, see [ChatGPT advanced setup](#chatgpt-advanced-setup) for details.    
   - `max_quote_length`, if provided, the quoted response text will be truncated to the number of words defined by the max_quote_length value. Set it to 0 to remove all quoted text entirely.  
+  - `reasoning_effort`, optional. When omitted, GPT-6 models use the model default (`medium` for `gpt-6-luna`).  
 
 ## ChatGPT advanced setup 
 
@@ -494,6 +513,9 @@ Refer to https://platform.openai.com/docs/api-reference/images/create to learn m
 This extension is currently being actively developed. For communication, please use https://github.com/privet-fun/phpbb_ailabs/issues.
 
 ## Changelog 
+
+* Unreleased
+  - Added ChatGPT support for OpenAI `gpt-6-luna` and other GPT-6 models. Unsupported `temperature`, `frequency_penalty` and `presence_penalty` values are omitted so Chat Completions requests no longer fail with HTTP 400. Optional `reasoning_effort` can be set in the ACP JSON config.
 
 * 3.1.0 September 7, 2025
   - Added support for [Midjourney Video](https://docs.midjourney.com/hc/en-us/articles/37460773864589-Video).   
