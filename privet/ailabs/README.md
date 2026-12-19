@@ -345,6 +345,25 @@ WHERE post_text LIKE "%https://cdn.discordapp.com/attachments/%"
   ```
   Replace `<API_KEY>` with your OpenAI key. Keep the default ChatGPT template, including `{settings}`. `{settings}` stays empty unless a post overrides a supported parameter such as `--reasoning_effort`.
 
+* Responses API and live web search: set `url_chat` to `https://api.openai.com/v1/responses` to use OpenAI's Responses API. Existing `/v1/chat/completions` configs keep working unchanged. GPT-6 Sol and Astra models such as `gpt-6.2-sol` need the Responses API for built-in `web_search`. Those models reject `reasoning_effort: "none"`, and AI Labs never sends `temperature` for `gpt-6-luna` or Sol/Astra models. `/v1/responses` also omits `frequency_penalty` and `presence_penalty`. Optional `timeout` sets the cURL timeout in seconds; Responses API requests default to `180` because `reasoning_effort: "high"` plus `web_search` can take 30–120+ seconds.
+
+  Ready-to-paste ACP Configuration JSON for `gpt-6.2-sol` with Responses API, high reasoning effort, and live web search:
+  ```json
+  {
+    "url_chat": "https://api.openai.com/v1/responses",
+    "api_key": "<API_KEY>",
+    "model": "gpt-6.2-sol",
+    "max_tokens": 32768,
+    "reasoning_effort": "high",
+    "web_search": true,
+    "timeout": 180,
+    "max_quote_length": 10,
+    "prefix": "",
+    "prefix_tokens": 0
+  }
+  ```
+  Replace `<API_KEY>` with your OpenAI key. `prefix` is sent as Responses API `instructions`. Users can still override reasoning effort in a post with `--reasoning_effort high`. Keep PHP `max_execution_time` at least as large as `timeout`.
+
 * Additional setting used by ChatGPT AI 
   - `max_tokens`, default 4096, define size reserved for AI reply when quoted.  
   - `prefix`, default empty, can be used to prompt model, see [ChatGPT advanced setup](#chatgpt-advanced-setup) for details.  
@@ -352,6 +371,8 @@ WHERE post_text LIKE "%https://cdn.discordapp.com/attachments/%"
   - `prefix_tokens`, default 0, see [ChatGPT advanced setup](#chatgpt-advanced-setup) for details.    
   - `max_quote_length`, if provided, the quoted response text will be truncated to the number of words defined by the max_quote_length value. Set it to 0 to remove all quoted text entirely.  
   - `reasoning_effort`, optional. When omitted, GPT-6 models use the model default (`medium` for `gpt-6-luna`).  
+  - `web_search`, optional. Set to `true` to enable the built-in Responses API `web_search` tool. An object of tool options is also accepted and merged with `"type": "web_search"`.  
+  - `timeout`, optional. cURL timeout in seconds. Chat Completions keeps GenericCurl's default unlimited timeout unless this is set. Responses API requests default to `180`.  
 
 ## ChatGPT advanced setup 
 
@@ -516,6 +537,7 @@ This extension is currently being actively developed. For communication, please 
 
 * Unreleased
   - Added ChatGPT support for OpenAI `gpt-6-luna` and other GPT-6 models. Unsupported `temperature`, `frequency_penalty` and `presence_penalty` values are omitted so Chat Completions requests no longer fail with HTTP 400. Optional `reasoning_effort` can be set in the ACP JSON config.
+  - Added ChatGPT support for OpenAI Responses API (`POST https://api.openai.com/v1/responses`) with `reasoning_effort`, built-in `web_search`, and a configurable request timeout. `/v1/chat/completions` configs remain supported.
 
 * 3.1.0 September 7, 2025
   - Added support for [Midjourney Video](https://docs.midjourney.com/hc/en-us/articles/37460773864589-Video).   

@@ -47,6 +47,21 @@ gpt-6-luna config (example)
     "prefix_tokens": 0
 }
 
+gpt-6.2-sol Responses API config (example)
+
+{
+    "api_key": "<API_KEY>",
+    "url_chat": "https://api.openai.com/v1/responses",
+    "model": "gpt-6.2-sol",
+    "max_tokens": 32768,
+    "reasoning_effort": "high",
+    "web_search": true,
+    "timeout": 180,
+    "max_quote_length": 10,
+    "prefix": "",
+    "prefix_tokens": 0
+}
+
 template
 
 {info}[quote={poster_name} post_id={post_id} user_id={poster_id}]{request}[/quote]{response}
@@ -84,6 +99,7 @@ class chatgpt extends AIController
 
         $api = new GenericCurl($api_key);
         $api->debug = $this->debug;
+        $this->apply_api_timeout($api);
 
         $this->job['status'] = 'fail';
         $response = $this->language->lang('AILABS_ERROR_CHECK_LOGS');
@@ -145,6 +161,7 @@ class chatgpt extends AIController
         }
 
         $supports_sampling = $this->sampling_params_supported($reasoning_effort);
+        $use_responses_api = $this->uses_responses_api();
 
         // Extract settings provided by user
         if ($supports_sampling) {
@@ -164,31 +181,35 @@ class chatgpt extends AIController
 
         $content[] =  ['role' => 'user', 'content' => $request_text];
 
-        if (!empty($this->cfg->prefix))
-            array_unshift(
-                $content,
-                ['role' => 'system', 'content' => $this->cfg->prefix]
-            );
+        if ($use_responses_api) {
+            $request_json = $this->build_responses_request($content, $reasoning_effort, $supports_sampling, $configuration);
+        } else {
+            if (!empty($this->cfg->prefix))
+                array_unshift(
+                    $content,
+                    ['role' => 'system', 'content' => $this->cfg->prefix]
+                );
 
-        $request_json = [
-            'model'             => $this->cfg->model,
-            'messages'          => $content,
-        ];
+            $request_json = [
+                'model'             => $this->cfg->model,
+                'messages'          => $content,
+            ];
 
-        if ($supports_sampling) {
-            if (isset($configuration['temperature'])) {
-                $request_json['temperature'] = (float) $configuration['temperature'];
+            if ($supports_sampling) {
+                if (isset($configuration['temperature'])) {
+                    $request_json['temperature'] = (float) $configuration['temperature'];
+                }
+                if ($this->cfg_has_value('frequency_penalty')) {
+                    $request_json['frequency_penalty'] = (float) $this->cfg->frequency_penalty;
+                }
+                if ($this->cfg_has_value('presence_penalty')) {
+                    $request_json['presence_penalty'] = (float) $this->cfg->presence_penalty;
+                }
             }
-            if ($this->cfg_has_value('frequency_penalty')) {
-                $request_json['frequency_penalty'] = (float) $this->cfg->frequency_penalty;
-            }
-            if ($this->cfg_has_value('presence_penalty')) {
-                $request_json['presence_penalty'] = (float) $this->cfg->presence_penalty;
-            }
-        }
 
-        if ($reasoning_effort !== null && $reasoning_effort !== '') {
-            $request_json['reasoning_effort'] = $reasoning_effort;
+            if ($reasoning_effort !== null && $reasoning_effort !== '') {
+                $request_json['reasoning_effort'] = $reasoning_effort;
+            }
         }
 
         $this->log['request.json'] = $request_json;
@@ -199,10 +220,11 @@ class chatgpt extends AIController
 
         try {
             // https://api.openai.com/v1/chat/completions
+            // https://api.openai.com/v1/responses
             $api_result = $api->sendRequest($this->cfg->url_chat, 'POST', $request_json);
 
             /*
-                Response example:
+                Chat Completions response example:
                 {
                     'id': 'chatcmpl-1p2RTPYSDSRi0xRviKjjilqrWU5Vr',
                     'object': 'chat.completion',
@@ -228,7 +250,21 @@ class chatgpt extends AIController
 
             $this->log_flush();
 
-            if (
+            if ($use_responses_api) {
+                $extracted = $this->extract_responses_text($json);
+                if ($this->responses_api_success($json, $api->responseCodes) && $extracted !== '') {
+                    $this->job['status'] = 'ok';
+                    $api_response = $extracted;
+                    $response = $api_response;
+                    $request_tokens = isset($json->usage->input_tokens) ? (int) $json->usage->input_tokens : 0;
+                    $response_tokens = isset($json->usage->output_tokens) ? (int) $json->usage->output_tokens : 0;
+                    if ($history_tokens > 0 || $prefix_tokens > 0) {
+                        $this->log['request.tokens.raw'] = $request_tokens;
+                        $request_tokens = $request_tokens - $history_tokens - $prefix_tokens;
+                        $this->log['request.tokens.adjusted'] = $request_tokens;
+                    }
+                }
+            } else if (
                 empty($json->object) ||
                 empty($json->choices) ||
                 strpos($json->object, 'chat.completion') === false ||
@@ -335,20 +371,25 @@ class chatgpt extends AIController
         return strpos($this->model_name(), 'gpt-6-luna') !== false;
     }
 
+    protected function is_gpt6_sol_or_astra()
+    {
+        $model = $this->model_name();
+        return $this->is_gpt6_model() && (strpos($model, 'sol') !== false || strpos($model, 'astra') !== false);
+    }
+
     /**
-     * GPT-6 Luna rejects temperature, frequency_penalty and presence_penalty.
-     * Other GPT-6 models reject those sampling fields unless reasoning_effort is none
+     * GPT-6 Luna and GPT-6 Sol/Astra models reject temperature.
+     * Other GPT-6 models reject temperature unless reasoning_effort is explicitly none
      * (GPT-6 defaults to medium when reasoning_effort is omitted).
      */
     protected function sampling_params_supported($reasoning_effort)
     {
-        if ($this->is_gpt6_luna()) {
+        if ($this->is_gpt6_luna() || $this->is_gpt6_sol_or_astra()) {
             return false;
         }
 
         if ($this->is_gpt6_model()) {
-            $effort = ($reasoning_effort === null || $reasoning_effort === '') ? 'medium' : $reasoning_effort;
-            return $effort === 'none';
+            return $reasoning_effort === 'none';
         }
 
         return true;
@@ -362,5 +403,124 @@ class chatgpt extends AIController
         }
 
         $this->settings_override = trim($this->settings_override . ' ' . $info);
+    }
+
+    protected function uses_responses_api()
+    {
+        $url = $this->cfg_has_value('url_chat') ? (string) $this->cfg->url_chat : '';
+        $path = parse_url($url, PHP_URL_PATH);
+        if ($path === null || $path === false || $path === '') {
+            $path = $url;
+        }
+
+        $path = rtrim((string) $path, '/');
+        $suffix = '/responses';
+
+        return strlen($path) >= strlen($suffix) && substr($path, -strlen($suffix)) === $suffix;
+    }
+
+    protected function apply_api_timeout(GenericCurl $api)
+    {
+        $timeout = 0;
+
+        if ($this->cfg_has_value('timeout')) {
+            $timeout = (int) $this->cfg->timeout;
+        } else if ($this->uses_responses_api()) {
+            $timeout = 180;
+        }
+
+        if ($timeout > 0) {
+            $api->setTimeout($timeout);
+        }
+    }
+
+    protected function build_responses_request($content, $reasoning_effort, $supports_sampling, $configuration)
+    {
+        $request_json = [
+            'model' => $this->cfg->model,
+            'input' => $content,
+        ];
+
+        if (!empty($this->cfg->prefix)) {
+            $request_json['instructions'] = $this->cfg->prefix;
+        }
+
+        if ($reasoning_effort !== null && $reasoning_effort !== '') {
+            $request_json['reasoning'] = ['effort' => $reasoning_effort];
+        }
+
+        $web_search_tool = $this->web_search_tool();
+        if ($web_search_tool !== null) {
+            $request_json['tools'] = [$web_search_tool];
+        }
+
+        if ($supports_sampling && isset($configuration['temperature'])) {
+            $request_json['temperature'] = (float) $configuration['temperature'];
+        }
+
+        return $request_json;
+    }
+
+    protected function web_search_tool()
+    {
+        if (!is_object($this->cfg) || !property_exists($this->cfg, 'web_search') || empty($this->cfg->web_search)) {
+            return null;
+        }
+
+        $tool = ['type' => 'web_search'];
+
+        if (is_object($this->cfg->web_search) || is_array($this->cfg->web_search)) {
+            $tool = array_merge($tool, (array) $this->cfg->web_search);
+            $tool['type'] = 'web_search';
+        }
+
+        return $tool;
+    }
+
+    protected function responses_api_success($json, $response_codes)
+    {
+        return in_array(200, $response_codes) &&
+            !empty($json) &&
+            ((isset($json->object) && $json->object === 'response') || !empty($json->output)) &&
+            (empty($json->status) || $json->status === 'completed');
+    }
+
+    protected function extract_responses_text($json)
+    {
+        if (!empty($json) && !empty($json->output_text) && is_string($json->output_text)) {
+            return $json->output_text;
+        }
+
+        $chunks = [];
+
+        if (empty($json) || empty($json->output) || !is_array($json->output)) {
+            return '';
+        }
+
+        foreach ($json->output as $item) {
+            if (empty($item) || !isset($item->type) || $item->type !== 'message') {
+                continue;
+            }
+
+            if (isset($item->role) && $item->role !== 'assistant') {
+                continue;
+            }
+
+            if (empty($item->content) || !is_array($item->content)) {
+                continue;
+            }
+
+            foreach ($item->content as $part) {
+                if (empty($part) || !isset($part->type)) {
+                    continue;
+                }
+
+                if (($part->type === 'output_text' || $part->type === 'text') && !empty($part->text)) {
+                    $chunks[] = $part->text;
+                }
+            }
+        }
+
+        return implode("\n", $chunks);
     }
 }
