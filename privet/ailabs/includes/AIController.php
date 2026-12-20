@@ -83,6 +83,9 @@ class AIController
      */
     public function execute()
     {
+        ignore_user_abort(true);
+        @set_time_limit(0);
+
         $this->start = date('Y-m-d H:i:s');
 
         $this->job_id = (int) utf8_clean_string($this->request->variable('job_id', '', true));
@@ -96,6 +99,12 @@ class AIController
             flush();
         });
         $streamedResponse->send();
+
+        // Flush HTTP 200 to the loopback caller and close that connection before
+        // load_job()/process() so long-running AI jobs are not blocked by the HEAD request.
+        if (function_exists('fastcgi_finish_request')) {
+            fastcgi_finish_request();
+        }
 
         if (empty($this->job_id)) {
             return new JsonResponse('job_id not provided');
