@@ -192,7 +192,8 @@ class listener implements EventSubscriberInterface
         }
 
         $requestHelper = new RequestHelper($this->request);
-        $context = $requestHelper->streamContextCreate("HEAD");
+        $headers = [];
+        $context = $requestHelper->streamContextCreate("HEAD", $headers);
 
         // https://area51.phpbb.com/docs/dev/master/db/dbal.html
         foreach ($ailabs_users as $user) {
@@ -215,13 +216,54 @@ class listener implements EventSubscriberInterface
 
             $this->update_post($data);
 
-            $url = append_sid(generate_board_url() . $user['controller'], ['job_id' => $data['job_id']], true, $this->user->session_id);
+            $url = append_sid(generate_board_url() . $user['controller'], ['job_id' => $data['job_id']], false, $this->user->session_id);
 
             // Provide same cookies, session id and browser name so phpBB can authenticate user. 
             // Verify that Server Configuration > Security Settings > Session IP validation set to none 
-            get_headers($url, false, $context);
+            $this->trigger_job($url, $headers, $context);
             unset($data);
         }
+    }
+
+    /**
+     * Fire a short HEAD loopback request that starts the AI job.
+     * A timeout after the request has reached PHP-FPM is expected on hosts
+     * without fastcgi_finish_request(); never emit warnings to stdout.
+     *
+     * @param string $url
+     * @param array $headers
+     * @param resource $context
+     */
+    private function trigger_job($url, $headers, $context)
+    {
+        if (function_exists('curl_init')) {
+            $curl = curl_init($url);
+            if ($curl !== false) {
+                curl_setopt_array($curl, [
+                    CURLOPT_NOBODY            => true,
+                    CURLOPT_RETURNTRANSFER    => true,
+                    CURLOPT_HEADER            => false,
+                    CURLOPT_CONNECTTIMEOUT    => 5,
+                    CURLOPT_TIMEOUT           => 5,
+                    CURLOPT_FOLLOWLOCATION    => false,
+                    CURLOPT_HTTPHEADER        => $headers,
+                ]);
+                curl_exec($curl);
+                curl_close($curl);
+                return;
+            }
+        }
+
+        $options = [
+            'method'  => 'HEAD',
+            'timeout' => 5,
+        ];
+        if (!empty($headers)) {
+            $options['header'] = implode("\r\n", $headers);
+        }
+
+        $fallback_context = stream_context_create(['http' => $options]);
+        @get_headers($url, false, $fallback_context ? $fallback_context : $context);
     }
 
     private function update_post($data)
